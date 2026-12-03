@@ -12,9 +12,10 @@
 import type { Scene } from '../engine/devices';
 import type { TraceState } from '../engine/tracer';
 import type { SchedulePolicy } from '../engine/devices';
+import type { PxBeam, PxGroup, PxEvaluationOk } from '../engine/paraxial';
 
 const DB_NAME = 'beam-splitting-lab';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface SceneRecord {
   id: string;
@@ -63,6 +64,13 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains('appmeta')) {
         db.createObjectStore('appmeta', { keyPath: 'key' });
+      }
+      // 近轴镜组模式：镜组稿（含撤销栈）、独立入射束、独立结果表分别落盘
+      if (!db.objectStoreNames.contains('paraxial')) {
+        db.createObjectStore('paraxial', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('paraxialResults')) {
+        db.createObjectStore('paraxialResults', { keyPath: 'draftId' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -148,11 +156,71 @@ export async function putAppMeta(meta: AppMeta): Promise<void> {
   await tx('appmeta', 'readwrite', (s) => s.put(meta));
 }
 
+// ---------------- 近轴镜组模式持久化 ----------------
+
+/** 镜组稿记录：有序元件表 + 终屏（group）与独立入射束（beam），以及镜组撤销/重做栈 */
+export interface ParaxialDraftRecord {
+  id: string;
+  group: PxGroup;
+  beam: PxBeam;
+  past: PxGroup[];
+  future: PxGroup[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 结果表独立保存：按 draftId 内容签名缓存最近一次求值（加载后仍会重新求值校正） */
+export interface ParaxialResultRecord {
+  draftId: string;
+  signature: string;
+  result: PxEvaluationOk;
+  updatedAt: number;
+}
+
+export interface ParaxialMeta {
+  key: 'paraxial-meta';
+  currentDraftId: string | null;
+}
+
+export async function putParaxialDraft(rec: ParaxialDraftRecord): Promise<void> {
+  await tx('paraxial', 'readwrite', (s) => s.put(rec));
+}
+
+export async function getParaxialDraft(id: string): Promise<ParaxialDraftRecord | undefined> {
+  return tx('paraxial', 'readonly', (s) => s.get(id) as IDBRequest<ParaxialDraftRecord | undefined>);
+}
+
+export async function listParaxialDrafts(): Promise<ParaxialDraftRecord[]> {
+  return tx('paraxial', 'readonly', (s) => s.getAll() as IDBRequest<ParaxialDraftRecord[]>);
+}
+
+export async function deleteParaxialDraft(id: string): Promise<void> {
+  await tx('paraxial', 'readwrite', (s) => s.delete(id));
+  await tx('paraxialResults', 'readwrite', (s) => s.delete(id));
+}
+
+export async function putParaxialResult(rec: ParaxialResultRecord): Promise<void> {
+  await tx('paraxialResults', 'readwrite', (s) => s.put(rec));
+}
+
+export async function getParaxialResult(draftId: string): Promise<ParaxialResultRecord | undefined> {
+  return tx('paraxialResults', 'readonly', (s) => s.get(draftId) as IDBRequest<ParaxialResultRecord | undefined>);
+}
+
+export async function getParaxialMeta(): Promise<ParaxialMeta> {
+  const meta = await tx('appmeta', 'readonly', (s) => s.get('paraxial-meta') as IDBRequest<ParaxialMeta | undefined>);
+  return meta ?? { key: 'paraxial-meta', currentDraftId: null };
+}
+
+export async function putParaxialMeta(meta: ParaxialMeta): Promise<void> {
+  await tx('appmeta', 'readwrite', (s) => s.put(meta));
+}
+
 /** 调试/维护：清空全部本地数据 */
 export async function wipeAll(): Promise<void> {
   const db = await openDb();
   await Promise.all(
-    ['scenes', 'experiments', 'appmeta'].map(
+    ['scenes', 'experiments', 'appmeta', 'paraxial', 'paraxialResults'].map(
       (name) =>
         new Promise<void>((resolve, reject) => {
           const t = db.transaction(name, 'readwrite');

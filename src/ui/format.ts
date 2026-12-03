@@ -21,3 +21,12 @@ export function fmtTime(ms: number): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+/** 近轴模型数值格式化：常规定点，极小/极大用指数；非有限显示 — */
+export function fmtPx(v: number | null | undefined, digits = 4): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  if (v === 0) return '0';
+  const av = Math.abs(v);
+  if (av < 1e-4 || av >= 1e5) return v.toExponential(2);
+  return v.toFixed(digits);
+}
